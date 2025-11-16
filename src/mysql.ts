@@ -14,6 +14,10 @@ function mapType(rawType: string, enumValues?: string[]): string {
 	return 'any';
 }
 
+function toCamelCase(name: string): string {
+	return name.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+}
+
 export function generate(
 	sql: string,
 	options?: { namespace?: string },
@@ -30,11 +34,13 @@ export function generate(
 		lines.push(interfaceLine);
 
 		for (const column of table.columns) {
+			const fieldName = toCamelCase(column.name); // ← 小驼峰字段名
 			const tsType = mapType(column.rawType, column.enumValues);
 			const optional =
 				column.isNullable || column.defaultValue !== undefined ? '?' : '';
 			const comment = column.comment ? ` // ${column.comment}` : '';
-			lines.push(`  ${column.name}${optional}: ${tsType};${comment}`);
+
+			lines.push(`  ${fieldName}${optional}: ${tsType};${comment}`);
 		}
 
 		lines.push('}');
@@ -47,6 +53,7 @@ export function generate(
 
 	return lines.join('\n');
 }
+
 interface ParsedColumn {
 	name: string;
 	rawType: string;
@@ -78,7 +85,7 @@ function parseSQL(sql: string): ParsedTable[] {
 
 	for (const [, tableName, rawColumns] of tableBlocks) {
 		const lines = rawColumns
-			.split(/,(?![^()]*\))/) // split by commas not inside parentheses
+			.split(/,(?![^()]*\))/)
 			.map((line) => line.trim())
 			.filter(
 				(line) =>

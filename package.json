@@ -15,8 +15,8 @@
   "scripts": {
     "generate-export": "tsx generate-export.ts",
     "tsup": "tsup",
-    "dev-ts": "tsx bin/index.ts test/mysql.sql -d mysql",
-    "dev-js": "node dist-bin/index.js test/mysql.sql",
+    "dev-ts": "tsx bin/index.ts test/mysql.sql -o test/mysql.d.ts -d mysql",
+    "dev-js": "node dist-bin/index.js test/mysql.sql -o test/mysql.d.ts -d mysql",
     "build": "run-s format generate-export tsup",
     "format-view": "biome check src",
     "format": "biome format --write src",
