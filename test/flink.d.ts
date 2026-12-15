@@ -109,6 +109,13 @@ export interface DbnameUserBehaviorView {
   behavior_count?: any;
 }
 
+export interface DbnameTempView {
+  user_id?: number;
+  item_id?: number;
+  behavior?: string;
+  ts?: string;
+}
+
 export interface DbnameHiveCatalogTable {
   user_id?: number;
   item_id?: number;

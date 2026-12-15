@@ -53,6 +53,36 @@ export interface DbnameCtasTable {
   load_time?: any;
 }
 
+export interface DbnameLikeTable {
+  id: number;
+  int_col?: number;
+  smallint_col?: number;
+  bigint_col?: number;
+  decimal_col?: number;
+  numeric_col?: number;
+  real_col?: number;
+  double_col?: number;
+  varchar_col?: string;
+  char_col?: string;
+  text_col?: string;
+  bytes_col?: Uint8Array;
+  bool_col?: boolean;
+  date_col?: string;
+  time_col?: string;
+  timestamp_col?: string;
+  timestamptz_col?: string;
+  interval_col?: string;
+  inet_col?: string;
+  uuid_col?: string;
+  json_col?: any;
+  int_array_col?: number[];
+  text_array_col?: string[];
+  bool_array_col?: boolean[];
+  computed_col?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
 export interface DbnameSpatialTable {
   id: number;
   name?: string;
@@ -84,6 +114,36 @@ export interface DbnameExampleView {
   varchar_col?: string;
   year?: any;
   name?: any;
+}
+
+export interface TempView {
+  id: number;
+  int_col?: number;
+  smallint_col?: number;
+  bigint_col?: number;
+  decimal_col?: number;
+  numeric_col?: number;
+  real_col?: number;
+  double_col?: number;
+  varchar_col?: string;
+  char_col?: string;
+  text_col?: string;
+  bytes_col?: Uint8Array;
+  bool_col?: boolean;
+  date_col?: string;
+  time_col?: string;
+  timestamp_col?: string;
+  timestamptz_col?: string;
+  interval_col?: string;
+  inet_col?: string;
+  uuid_col?: string;
+  json_col?: any;
+  int_array_col?: number[];
+  text_array_col?: string[];
+  bool_array_col?: boolean[];
+  computed_col?: string;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface DbnameTtlTable {

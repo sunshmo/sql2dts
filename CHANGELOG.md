@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- PostgreSQL dollar-quoted strings (`$$...$$`, `$tag$...$tag$`) are masked during parsing, so DDL-looking text inside function bodies no longer produces phantom tables.
+- View/CTAS column type resolution now iterates to a fixpoint and prefers resolved, non-view sources, so forward view chains (`v2 → v1 → base`) inherit correct types instead of `any`.
+- `SELECT *` views/CTAS expand from a single same-file source table (multi-source/join stars are skipped with a warning); unresolved star placeholders no longer leave empty interfaces.
+- `ALTER TABLE ... ALTER COLUMN x TYPE ...` / `SET DATA TYPE ...` now applies the new type (comments preserved).
+- `CREATE TABLE x LIKE y` (standalone or inside the column list) and `PARTITION OF y` inherit columns from a same-file source table.
+
+### Features
+
+- PostgreSQL: `inet/cidr/macaddr/macaddr8/xml/tsvector/tsquery/jsonpath` map to `string`; range types map to `{ lower; upper }` (multirange to an array of that). ClickHouse `Nested(...)` maps to an object array. Snowflake `GEOGRAPHY` maps to `string`.
+
+### Tooling
+
+- Release workflow now publishes via npm Trusted Publishing (OIDC, no long-lived token) after verifying the packed tarball installs and runs; CI gained the same tarball smoke test.
+- Upgraded `tsup` 8→9. TypeScript 7 and `@types/node` 26 were evaluated and deliberately **not** adopted: TS7 ships no compiler API (breaks the dts build even with the compat package), and Node 26 types would let the compiler accept APIs beyond the declared Node ≥20 engines.
+
 ## 0.1.0
 
 ### Breaking changes

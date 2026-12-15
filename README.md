@@ -176,7 +176,7 @@ namespace DbName {
 ### limitations
 
 - This is a DDL text parser, not a full SQL engine: it does not execute SQL, resolve database functions, or validate that referenced tables/columns exist.
-- Views and `CREATE TABLE ... AS SELECT` without an explicit column list are inferred from plain column/alias SELECT items (`SELECT *` and complex expressions are skipped with a warning); inferred columns inherit the source column's type when it is defined in the same file, otherwise `any`. `CAST(expr AS type)` is honored.
+- Views and `CREATE TABLE ... AS SELECT` without an explicit column list are inferred from plain column/alias SELECT items; `SELECT *` expands when a single source table is defined in the same file, otherwise it is skipped with a warning. Inferred columns inherit the source column's type when available, otherwise `any`. `CAST(expr AS type)` is honored.
 - Computed/generated columns without an explicit type, and dialect-specific types with no mapping (e.g. PostGIS geometry), become `any` unless you provide `customTypes`.
 - `ALTER TABLE` actions other than `ADD/DROP/MODIFY/RENAME COLUMN` and table rename are ignored.
 - Input is read into memory as a whole; very large dumps work but use RAM proportional to file size. Run `npm run bench` for rough throughput numbers (~1ms per typical schema file).

@@ -49,10 +49,10 @@ export interface GeometricTypes {
 
 export interface NetworkTypes {
   id: number;
-  cidr_column?: any;
-  inet_column?: any;
-  macaddr_column?: any;
-  macaddr8_column?: any;
+  cidr_column?: string;
+  inet_column?: string;
+  macaddr_column?: string;
+  macaddr8_column?: string;
 }
 
 export interface BitstringTypes {
@@ -63,8 +63,8 @@ export interface BitstringTypes {
 
 export interface TextsearchTypes {
   id: number;
-  tsvector_column?: any;
-  tsquery_column?: any;
+  tsvector_column?: string;
+  tsquery_column?: string;
 }
 
 export interface UuidTypes {
@@ -74,7 +74,7 @@ export interface UuidTypes {
 
 export interface XmlJsonTypes {
   id: number;
-  xml_column?: any;
+  xml_column?: string;
   json_column?: any;
   jsonb_column?: any;
 }
@@ -89,12 +89,12 @@ export interface ArrayTypes {
 
 export interface RangeTypes {
   id: number;
-  int4_range?: any;
-  int8_range?: any;
-  num_range?: any;
-  ts_range?: any;
-  tstz_range?: any;
-  date_range?: any;
+  int4_range?: { lower: number; upper: number };
+  int8_range?: { lower: number; upper: number };
+  num_range?: { lower: number; upper: number };
+  ts_range?: { lower: string; upper: string };
+  tstz_range?: { lower: string; upper: string };
+  date_range?: { lower: string; upper: string };
 }
 
 export interface CompositeTypes {

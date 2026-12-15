@@ -7,7 +7,7 @@
 export interface BasicTable {
   int8_col: number; // 8位有符号整数(-128~127)
   int16_col: number; // 16位有符号整数(-32768~32767)
-  int32_col: number;
+  int32_col: number; // 32位有符号整数(-2147483648~2147483647)
   int64_col: number; // 64位有符号整数(-9223372036854775808~9223372036854775807)
   int128_col: number; // 128位有符号整数
   int256_col: number; // 256位有符号整数
@@ -37,7 +37,7 @@ export interface BasicTable {
   string_array_col: string[]; // 字符串数组
   nested_array_col: number[][]; // 嵌套数组
   tuple_col: [number, string, number]; // 元组类型
-  nested_col: any; // 嵌套数据结构
+  nested_col: { id: number; name: string; value: number }[]; // 嵌套数据结构
   map_col: { [key: string]: number }; // 键值对映射
   ipv4_col: string; // IPv4地址
   ipv6_col: string; // IPv6地址
@@ -108,7 +108,7 @@ export interface LogTable {
  */
 export interface StripelogTable {
   id: number;
-  metrics: any;
+  metrics: { name: string; value: number }[];
 }
 
 /**

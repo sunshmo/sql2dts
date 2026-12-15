@@ -413,6 +413,20 @@ function maskComments(sql: string): string {
 			quote = ch;
 			continue;
 		}
+		if (ch === '$') {
+			// PostgreSQL dollar-quoted string: $$...$$ or $tag$...$tag$
+			const tagMatch = /^\$[A-Za-z_][A-Za-z0-9_]*\$|^\$\$/.exec(
+				sql.slice(i, i + 64),
+			);
+			if (tagMatch) {
+				const tag = tagMatch[0];
+				const close = sql.indexOf(tag, i + tag.length);
+				const end = close === -1 ? sql.length : close + tag.length;
+				for (; i < end; i++) if (chars[i] !== '\n') chars[i] = ' ';
+				i--;
+				continue;
+			}
+		}
 		if ((ch === '-' && next === '-') || ch === '#') {
 			while (i < sql.length && sql[i] !== '\n') chars[i++] = ' ';
 			i--;
@@ -426,6 +440,13 @@ function maskComments(sql: string): string {
 		}
 	}
 	return chars.join('');
+}
+
+function cloneColumns(columns: ParsedColumn[]): ParsedColumn[] {
+	return columns.map((c) => ({
+		...c,
+		enumValues: c.enumValues ? [...c.enumValues] : undefined,
+	}));
 }
 
 export function parseTables(
@@ -449,6 +470,46 @@ export function parseTables(
 		i = qn.end;
 		while (i < masked.length && isSpace(masked[i])) i++;
 		if (masked[i] !== '(') {
+			// CREATE TABLE x LIKE y / PARTITION OF y: inherit columns from a same-file source table.
+			{
+				let stmtEnd = masked.indexOf(';', qn.end);
+				if (stmtEnd === -1) stmtEnd = masked.length;
+				nextStatementRe.lastIndex = qn.end;
+				const nm2 = nextStatementRe.exec(masked);
+				if (nm2 && nm2.index < stmtEnd) stmtEnd = nm2.index;
+				const head = masked.slice(qn.end, stmtEnd);
+				const inheritMatch =
+					/^\s*like\s+/i.exec(head) ?? /^\s*partition\s+of\s+/i.exec(head);
+				if (inheritMatch) {
+					const srcQn = readQualifiedName(
+						masked,
+						qn.end + inheritMatch[0].length,
+					);
+					const source = srcQn
+						? findTableByParts(tables, srcQn.parts)
+						: undefined;
+					if (source) {
+						const parts =
+							options.tableNameMode === 'last'
+								? [
+										qn.parts[qn.parts.length - 1]?.split('.').pop() ??
+											qn.parts.join('.'),
+									]
+								: qn.parts;
+						tables.push({
+							name: parts.join('.'),
+							columns: cloneColumns(source.columns),
+							suffix: '',
+							kind: kindWord === 'view' ? 'view' : 'table',
+						});
+					} else {
+						options.onWarning?.(
+							`CREATE TABLE ${qn.parts.join('.')}: source table ${srcQn?.parts.join('.') ?? '?'} not defined in this file; skipped.`,
+						);
+					}
+					continue;
+				}
+			}
 			// CREATE VIEW / CREATE TABLE ... AS SELECT (no column list): infer columns from the SELECT list.
 			{
 				const asRe = /\bas\s+select\b/gi;
@@ -472,7 +533,7 @@ export function parseTables(
 						});
 					} else {
 						options.onWarning?.(
-							`Skipped ${kindWord} ${qn.parts.join('.')}: could not infer columns from SELECT (SELECT * or complex expressions).`,
+							`Skipped ${kindWord} ${qn.parts.join('.')}: could not infer columns from SELECT (complex expressions or unknown source tables).`,
 						);
 					}
 				}
@@ -499,6 +560,22 @@ export function parseTables(
 
 		const columns: ParsedColumn[] = [];
 		for (const seg of segments) {
+			const trimmedSeg = seg.text.trim();
+			const likeMatch = /^like\s+/i.exec(trimmedSeg);
+			if (likeMatch) {
+				const srcQn = readQualifiedName(trimmedSeg, likeMatch[0].length);
+				const source = srcQn
+					? findTableByParts(tables, srcQn.parts)
+					: undefined;
+				if (source) {
+					columns.push(...cloneColumns(source.columns));
+				} else {
+					options.onWarning?.(
+						`CREATE TABLE ${qn.parts.join('.')} LIKE ${srcQn?.parts.join('.') ?? '?'}: source table not defined in this file; skipped.`,
+					);
+				}
+				continue;
+			}
 			const col = parseColumnSegment(seg);
 			if (!col) continue;
 			if (pkNames.has(col.name.toLowerCase())) col.isPrimary = true;
@@ -522,46 +599,114 @@ export function parseTables(
 	}
 	applyAlterTables(sql, masked, tables, options);
 	applyEnumTypes(masked, tables);
-	resolveInferredColumns(tables);
+	resolveInferredColumns(tables, options.onWarning);
 	applyCommentsOn(masked, tables);
-	return tables;
+	return tables.filter((t) => t.columns.length > 0);
 }
 
 /** Backfill types for view/CTAS columns that had a plain source-column reference. */
-function resolveInferredColumns(tables: ParsedTable[]): void {
-	for (const table of tables) {
-		for (const col of table.columns) {
-			if (!col.refColumn) continue;
-			const wanted = col.refColumn.toLowerCase();
-			let source: ParsedColumn | undefined;
-			if (col.refTable) {
-				const refFull = col.refTable.toLowerCase();
-				const refLast = refFull.split('.').pop() ?? refFull;
-				const matched = tables.filter(
-					(t) =>
-						t !== table &&
-						(t.name.toLowerCase() === refFull ||
-							t.name.toLowerCase() === refLast ||
-							t.name.toLowerCase().split('.').pop() === refLast),
-				);
-				source = matched
-					.flatMap((t) => t.columns)
-					.find((c) => c.name.toLowerCase() === wanted);
-			}
-			if (!source) {
-				for (const t of tables) {
-					if (t === table) continue;
-					source = t.columns.find((c) => c.name.toLowerCase() === wanted);
-					if (source) break;
-				}
-			}
-			if (source) {
-				col.rawType = source.rawType;
-				col.enumValues = source.enumValues;
-				col.tsType = source.tsType;
-				col.isNullable = source.isNullable;
+function resolveInferredColumns(
+	tables: ParsedTable[],
+	onWarning?: (message: string) => void,
+): void {
+	const isResolved = (c: ParsedColumn): boolean =>
+		c.rawType !== 'any' || c.tsType !== undefined || !!c.enumValues?.length;
+	const signature = (c: ParsedColumn): string =>
+		[
+			c.rawType,
+			c.tsType ?? '',
+			c.enumValues?.join('\0') ?? '',
+			String(c.isNullable),
+		].join('|');
+	const matchByRef = (refTable: string): ParsedTable[] => {
+		const refFull = refTable.toLowerCase();
+		const refLast = refFull.split('.').pop() ?? refFull;
+		return tables.filter(
+			(t) =>
+				t.name.toLowerCase() === refFull ||
+				t.name.toLowerCase() === refLast ||
+				t.name.toLowerCase().split('.').pop() === refLast,
+		);
+	};
+	const findSource = (
+		col: ParsedColumn,
+		self: ParsedTable,
+	): ParsedColumn | undefined => {
+		const wanted = (col.refColumn ?? '').toLowerCase();
+		const pick = (pool: ParsedColumn[]): ParsedColumn | undefined =>
+			pool.find((c) => isResolved(c)) ??
+			pool.find((c) => c.name.toLowerCase() === wanted);
+		if (col.refTable) {
+			const matched = matchByRef(col.refTable).filter((t) => t !== self);
+			const pool = matched
+				.flatMap((t) => t.columns)
+				.filter((c) => c.name.toLowerCase() === wanted);
+			const found = pick(pool);
+			if (found) return found;
+		}
+		const ordered = [
+			...tables.filter((t) => t !== self && t.kind !== 'view'),
+			...tables.filter((t) => t !== self && t.kind === 'view'),
+		];
+		const pool = ordered
+			.flatMap((t) => t.columns)
+			.filter((c) => c.name.toLowerCase() === wanted);
+		return pick(pool);
+	};
+	const expandStars = (): boolean => {
+		let expanded = false;
+		for (const table of tables) {
+			for (let idx = table.columns.length - 1; idx >= 0; idx--) {
+				const col = table.columns[idx];
+				if (col?.refColumn !== '*') continue;
+				const sources = (
+					col.refTable ? matchByRef(col.refTable) : tables
+				).filter((t) => t !== table);
+				const source = sources[0];
+				if (!source) continue;
+				const clones = source.columns
+					.filter((c) => c.refColumn !== '*')
+					.map((c) => ({
+						...c,
+						enumValues: c.enumValues ? [...c.enumValues] : undefined,
+						refTable: source.name,
+						refColumn: c.refColumn ?? c.name,
+					}));
+				if (!clones.length) continue;
+				table.columns.splice(idx, 1, ...clones);
+				expanded = true;
 			}
 		}
+		return expanded;
+	};
+
+	for (let pass = 0; pass <= tables.length + 1; pass++) {
+		expandStars();
+		let changed = false;
+		for (const table of tables) {
+			for (const col of table.columns) {
+				if (!col.refColumn || col.refColumn === '*') continue;
+				const source = findSource(col, table);
+				if (!source || source === col) continue;
+				const before = signature(col);
+				col.rawType = source.rawType;
+				col.enumValues = source.enumValues ? [...source.enumValues] : undefined;
+				col.tsType = source.tsType;
+				col.isNullable = source.isNullable;
+				if (signature(col) !== before) changed = true;
+			}
+		}
+		if (!changed) break;
+	}
+	// drop unresolved star placeholders
+	for (const table of tables) {
+		const unresolved = table.columns.filter((c) => c.refColumn === '*');
+		if (unresolved.length) {
+			onWarning?.(
+				`Skipped SELECT * in ${table.name}: source table not defined in this file.`,
+			);
+		}
+		table.columns = table.columns.filter((c) => c.refColumn !== '*');
 	}
 }
 
@@ -604,10 +749,16 @@ function parseSelectColumns(
 	// table alias -> written table name, from the FROM/JOIN clause
 	const cleanIdent = (s: string) => s.trim().replace(/^[`"[]|[`"\]]$/g, '');
 	const tableAliases = new Map<string, string>();
+	let multiSource = false;
 	if (fromIdx < stmtEnd) {
 		const fromSeg = masked.slice(fromIdx, stmtEnd);
+		const fromHead =
+			fromSeg.split(
+				/\b(?:where|group|order|limit|join|left|right|inner|cross|full)\b/i,
+			)[0] ?? fromSeg;
+		multiSource = fromHead.includes(',');
 		const refRe =
-			/\b(?:from|join)\s+((?:`[^`]+`|"[^"]+"|\[[^\]]+\]|[\w$-]+)(?:\s*\.\s*(?:`[^`]+`|"[^"]+"|\[[^\]]+\]|[\w$-]+)))(?:\s+(?:as\s+)?([`"[]?[\w$-]+[`"\]]?))?/gi;
+			/\b(?:from|join)\s+((?:`[^`]+`|"[^"]+"|\[[^\]]+\]|[\w$-]+)(?:\s*\.\s*(?:`[^`]+`|"[^"]+"|\[[^\]]+\]|[\w$-]+))?)(?:\s+as\s+([`"[]?[\w$-]+[`"\]]?)|\s+(?!(?:on|join|left|right|inner|outer|cross|full|natural|where|group|order|limit|offset|using|union|intersect|except|window|fetch|for)\b)([`"[]?[\w$-]+[`"\]]?))?/gi;
 		const stopWords = new Set([
 			'on',
 			'where',
@@ -640,7 +791,7 @@ function parseSelectColumns(
 			tableAliases.set(written.toLowerCase(), written);
 			const lastSeg = written.split('.').pop() ?? written;
 			tableAliases.set(lastSeg.toLowerCase(), written);
-			const alias = m[2] ? cleanIdent(m[2]) : '';
+			const alias = m[2] || m[3] ? cleanIdent(m[2] || m[3] || '') : '';
 			if (alias && !stopWords.has(alias.toLowerCase())) {
 				tableAliases.set(alias.toLowerCase(), written);
 			}
@@ -677,7 +828,31 @@ function parseSelectColumns(
 	const columns: ParsedColumn[] = [];
 	for (const rawItem of items) {
 		const item = rawItem.trim();
-		if (!item || item === '*' || /\.\s*\*$/.test(item)) return undefined;
+		if (!item) return undefined;
+		const starQualifier =
+			item === '*'
+				? undefined
+				: /^(`[^`]+`|"[^"]+"|\[[^\]]+\]|[\w$-]+)\.\*$/.exec(item)?.[1];
+		if (item === '*' || starQualifier !== undefined) {
+			let written: string | undefined;
+			if (starQualifier) {
+				const q = cleanIdent(starQualifier);
+				written = tableAliases.get(q.toLowerCase()) ?? q;
+			} else {
+				if (multiSource) return undefined;
+				const sources = [...new Set(tableAliases.values())];
+				if (sources.length !== 1) return undefined;
+				written = sources[0];
+			}
+			columns.push({
+				name: '*',
+				rawType: 'any',
+				isNullable: true,
+				refTable: written,
+				refColumn: '*',
+			});
+			continue;
+		}
 		let name: string | undefined;
 		let refTable: string | undefined;
 		let refColumn: string | undefined;
@@ -777,8 +952,12 @@ function applyAlterTables(
 			const idx = t.columns.findIndex(
 				(c) => c.name.toLowerCase() === col.name.toLowerCase(),
 			);
-			if (idx >= 0) t.columns[idx] = col;
-			else t.columns.push(col);
+			if (idx >= 0) {
+				const existing = t.columns[idx];
+				if (existing && !col.comment && existing.comment)
+					col.comment = existing.comment;
+				t.columns[idx] = col;
+			} else t.columns.push(col);
 		};
 		const dropColumn = (name: string) => {
 			if (!table) return;
@@ -853,6 +1032,21 @@ function applyAlterTables(
 				});
 				// `MODIFY COLUMN x SET TAG (...)` has no type part; skip those
 				if (col && !/^set$/i.test(col.rawType)) upsert(col);
+				continue;
+			}
+			const alterCol =
+				/^alter\s+(?:column\s+)?[`"[]?([\w$]+)[`"\]]?\s+(.+)$/i.exec(rawText);
+			if (alterCol) {
+				let typeText = (alterCol[2] ?? '').trim();
+				typeText = typeText
+					.replace(/^(?:set\s+data\s+type|type)\s+/i, '')
+					.trim();
+				if (!typeText || /^(set|drop)\b/i.test(typeText)) continue;
+				const col = parseColumnSegment({
+					text: `${alterCol[1]} ${typeText}`,
+					lineComment: seg.lineComment,
+				});
+				if (col) upsert(col);
 				continue;
 			}
 			const dropMatch =

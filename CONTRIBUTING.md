@@ -42,4 +42,4 @@ Never hand-edit goldens; always regenerate them from the generator.
 
 ## Releasing
 
-Bump `version` in `package.json`, update `CHANGELOG.md`, then push a `vX.Y.Z` tag matching the version. The Release workflow re-runs all checks and publishes to npm with provenance. Manual runs of the workflow only do a `npm pack --dry-run`.
+Bump `version` in `package.json`, update `CHANGELOG.md`, then push a `vX.Y.Z` tag matching the version. The Release workflow re-runs all checks, installs the packed tarball as a smoke test, and publishes to npm with provenance via **Trusted Publishing** (OIDC — no long-lived token; the npm package's Trusted Publisher must be bound to this repo and the `release.yml` workflow). Manual runs of the workflow only do a `npm pack --dry-run`.

@@ -27,3 +27,9 @@ jobs:
           node dist-bin/index.js test/mysql.sql -d postgres --stdout | head -n 5
           node -e "const m = require('./dist/index.js'); console.log(Object.keys(m.DIALECTS).length)"
           npm pack --dry-run >/dev/null
+      - name: Smoke test packed tarball
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP" >/dev/null
+          mkdir -p "$RUNNER_TEMP/smoke"
+          npm install --prefix "$RUNNER_TEMP/smoke" "$RUNNER_TEMP"/sql2dts-*.tgz --ignore-scripts --no-audit --no-fund
+          node -e "const m = require(process.env.RUNNER_TEMP + '/smoke/node_modules/sql2dts'); const out = m.generateForMysql('CREATE TABLE t (id INT NOT NULL);'); if (!out.includes('interface T')) process.exit(1); console.log(out);"

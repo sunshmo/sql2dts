@@ -5,7 +5,15 @@ import type { GenerateOptions } from './core/types';
 function mapType(rawType: string): string {
 	const b = baseType(rawType);
 	if (
-		isBase(rawType, ['string', 'varchar', 'char', 'text', 'nvarchar', 'nchar'])
+		isBase(rawType, [
+			'string',
+			'varchar',
+			'char',
+			'text',
+			'nvarchar',
+			'nchar',
+			'geography',
+		])
 	)
 		return 'string';
 	if (

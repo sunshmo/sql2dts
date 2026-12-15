@@ -105,12 +105,13 @@ test('clickhouse: Nullable(T) maps to T | null, fields required by default', () 
 	assert.match(out, /name: string \| null;/);
 });
 
-test('commented-out CREATE TABLE and CTAS are ignored', () => {
+test('commented-out CREATE TABLE is ignored; CTAS SELECT * expands known source', () => {
 	const out = generateForMysql(
 		'-- CREATE TABLE ghost (id INT);\nCREATE TABLE real_t (id INT NOT NULL);\nCREATE TABLE ctas AS SELECT * FROM real_t;',
 	);
 	assert.match(out, /interface RealT/);
-	assert.doesNotMatch(out, /ghost|Ctas/);
+	assert.match(out, /interface Ctas \{\n\s{2}id: number;/);
+	assert.doesNotMatch(out, /ghost/);
 });
 
 test('generic generate() and dialect resolution', () => {
@@ -285,14 +286,14 @@ test('view and CTAS columns inherit source types, CAST types, and nullability', 
 test('warnings: duplicate names, skipped star view, orphan ALTER; VERSION and Sql2DtsError', () => {
 	const warnings: string[] = [];
 	const out = generateForMysql(
-		'CREATE TABLE a.users (id INT NOT NULL); CREATE TABLE a_users (x INT); CREATE VIEW star AS SELECT * FROM a.users; ALTER TABLE ghost ADD COLUMN g INT;',
+		'CREATE TABLE a.users (id INT NOT NULL); CREATE TABLE a_users (x INT); CREATE VIEW star AS SELECT * FROM missing_table; ALTER TABLE ghost ADD COLUMN g INT;',
 		{ onWarning: (m) => warnings.push(m) },
 	);
 	assert.match(out, /interface AUsers2/);
 	assert.ok(
 		warnings.some((m) => m.includes('Duplicate interface name "AUsers"')),
 	);
-	assert.ok(warnings.some((m) => m.includes('Skipped view')));
+	assert.ok(warnings.some((m) => m.includes('Skipped SELECT *')));
 	assert.ok(warnings.some((m) => m.includes('no matching CREATE TABLE')));
 	const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf-8'));
 	assert.equal(VERSION, pkg.version);
@@ -446,6 +447,67 @@ test('fuzz: deterministic random token soups never throw', () => {
 			assert.equal(typeof gen(sql), 'string');
 		}
 	}
+});
+
+test('dollar-quoted function bodies do not produce phantom tables', () => {
+	const out = generateForPostgre(
+		'CREATE FUNCTION f() RETURNS void AS $$ CREATE TABLE fake (x INT); $$ LANGUAGE plpgsql; CREATE TABLE real_t (id INT NOT NULL); CREATE FUNCTION g() RETURNS void AS $body$ BEGIN CREATE TABLE fake2 (y INT); END; $body$ LANGUAGE plpgsql;',
+	);
+	assert.match(out, /interface RealT/);
+	assert.doesNotMatch(out, /Fake/);
+});
+
+test('forward view chains resolve types; SELECT * expands known sources', () => {
+	const out = generateForPostgre(
+		'CREATE VIEW v2 AS SELECT id FROM v1; CREATE VIEW v1 AS SELECT id FROM users; CREATE TABLE users (id INT NOT NULL, name TEXT); CREATE VIEW star AS SELECT * FROM users;',
+	);
+	assert.match(out, /interface V2 \{\n\s{2}id: number;/);
+	assert.match(out, /interface V1 \{\n\s{2}id: number;/);
+	assert.match(
+		out,
+		/interface Star \{\n\s{2}id: number;\n\s{2}name\?: string;/,
+	);
+	const joinStar = generateForPostgre(
+		'CREATE TABLE a (id INT NOT NULL); CREATE TABLE b (x INT NOT NULL); CREATE VIEW js AS SELECT * FROM a JOIN b ON a.id = b.x;',
+	);
+	assert.doesNotMatch(joinStar, /interface Js/);
+});
+
+test('alter column type changes apply (TYPE and SET DATA TYPE forms)', () => {
+	const out = generateForPostgre(
+		'CREATE TABLE t (x INT, y INT); ALTER TABLE t ALTER COLUMN x TYPE TEXT; ALTER TABLE t ALTER COLUMN y SET DATA TYPE VARCHAR(9);',
+	);
+	assert.match(out, /x\?: string;/);
+	assert.match(out, /y\?: string;/);
+});
+
+test('LIKE and PARTITION OF inherit columns from same-file source tables', () => {
+	const pg = generateForPostgre(
+		'CREATE TABLE base (id INT NOT NULL, name TEXT); CREATE TABLE part_t PARTITION OF base DEFAULT;',
+	);
+	assert.match(pg, /interface PartT \{[\s\S]*?id: number;/);
+	const my = generateForMysql(
+		'CREATE TABLE base (id INT NOT NULL, name TEXT); CREATE TABLE copy1 LIKE base; CREATE TABLE copy2 (LIKE base, extra INT);',
+	);
+	assert.match(my, /interface Copy1 \{[\s\S]*?name\?: string;/);
+	assert.match(my, /interface Copy2 \{[\s\S]*?extra\?: number;/);
+});
+
+test('p2 type mappings: pg network/xml/range, clickhouse Nested, snowflake geography', () => {
+	const pg = generateForPostgre(
+		'CREATE TABLE t (a INET, b XML, c TSVECTOR, d INT4RANGE, e TSTZMULTIRANGE);',
+	);
+	assert.match(pg, /a\?: string;/);
+	assert.match(pg, /b\?: string;/);
+	assert.match(pg, /c\?: string;/);
+	assert.match(pg, /d\?: \{ lower: number; upper: number \};/);
+	assert.match(pg, /e\?: \{ lower: string; upper: string \}\[\];/);
+	const ch = DIALECTS.clickhouse(
+		'CREATE TABLE t (n Nested(name String, val Int64));',
+	);
+	assert.match(ch, /n: \{ name: string; val: number \}\[\];/);
+	const sf = DIALECTS.snowflake('CREATE TABLE t (g GEOGRAPHY);');
+	assert.match(sf, /g\?: string;/);
 });
 
 function runCli(args: string[]) {

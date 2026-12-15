@@ -4,6 +4,17 @@ import type { GenerateOptions, ParsedTable } from './core/types';
 
 function mapType(rawType: string): string {
 	const t = rawType.trim();
+	const nested = innerOf(t, 'nested', '(', ')');
+	if (nested !== undefined) {
+		const fields = splitTopLevelArgs(nested)
+			.map((f) => {
+				const m = f.trim().match(/^([\w"]+)\s+(.+)$/);
+				if (!m) return undefined;
+				return `${m[1].replace(/"/g, '')}: ${mapType(m[2])}`;
+			})
+			.filter(Boolean);
+		return `{ ${fields.join('; ')} }[]`;
+	}
 	const nullable = innerOf(t, 'nullable', '(', ')');
 	if (nullable !== undefined) return `${mapType(nullable)} | null`;
 	const lowCard = innerOf(t, 'lowcardinality', '(', ')');
