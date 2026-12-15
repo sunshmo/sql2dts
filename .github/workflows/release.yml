@@ -50,3 +50,8 @@ jobs:
       - name: Publish to npm (Trusted Publishing, no long-lived token)
         if: startsWith(github.ref, 'refs/tags/')
         run: npm publish --provenance --access public
+        env:
+          # Must stay defined (empty when the NPM_TOKEN secret is absent) so
+          # setup-node's npmrc placeholder expands to empty and npm falls
+          # back to the Trusted Publishing OIDC exchange.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
