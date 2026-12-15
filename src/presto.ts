@@ -1,128 +1,58 @@
-import { generateInterfaceName } from './util/generate-interface-name';
+import { parseTables, splitTopLevelArgs } from './core/parse';
+import { baseType, innerOf, isBase, renderTables } from './core/render';
+import type { GenerateOptions } from './core/types';
 
-export function generate(sql: string): string {
-	const tables = parseSQLForPresto(sql);
-	return tables.map(generateInterface).join('\n\n');
-}
-
-function parseSQLForPresto(sql: string): Table[] {
-	const tableDefs = [
-		...sql.matchAll(
-			/create\s+table\s+([\w."]+)\s*\(([\s\S]+?)\)\s*(comment\s+|with\s*\(|as\s+select|location\s+)?/gim,
-		),
-	];
-
-	return tableDefs.map((match) => {
-		const [, fullTableName, body] = match;
-		const name = fullTableName.replace(/["]/g, '');
-		const columns: Column[] = [];
-
-		const columnMatches = [
-			...body.matchAll(/"?(\w+)"?\s+([^\s,]+)(?:\s+comment\s+'([^']*)')?,?/gim),
-		];
-		for (const [, colName, rawType, comment] of columnMatches) {
-			columns.push({
-				name: colName,
-				type: prestoTypeToTsType(rawType),
-				comment: comment?.trim(),
-			});
-		}
-
-		return {
-			name,
-			columns,
-		};
-	});
-}
-
-function generateInterface(table: Table): string {
-	const interfaceName = generateInterfaceName(table.name);
-	const lines: string[] = [];
-
-	lines.push(`export interface ${interfaceName} {`);
-	for (const col of table.columns) {
-		const comment = col.comment ? ` // ${col.comment}` : '';
-		lines.push(`  ${col.name}: ${col.type};${comment}`);
+function mapType(rawType: string): string {
+	const mapInner =
+		innerOf(rawType, 'map', '<', '>') ?? innerOf(rawType, 'map', '(', ')');
+	if (mapInner) {
+		const parts = splitTopLevelArgs(mapInner);
+		if (parts.length >= 2)
+			return `{ [key: ${mapType(parts[0])}]: ${mapType(parts.slice(1).join(', '))} }`;
 	}
-	lines.push(`}`);
-
-	return lines.join('\n');
-}
-
-function prestoTypeToTsType(type: string): string {
-	let t = type.toLowerCase().trim();
-
-	// Array<T>
-	const arrayMatch = t.match(/^array\((.+)\)$/i);
-	if (arrayMatch) {
-		return `${prestoTypeToTsType(arrayMatch[1])}[]`;
+	const row =
+		innerOf(rawType, 'row', '(', ')') ?? innerOf(rawType, 'row', '<', '>');
+	if (row !== undefined) {
+		const fields = splitTopLevelArgs(row).map((f) => {
+			const m = f.trim().match(/^([\w"]+)\s+(.+)$/);
+			if (!m) return undefined;
+			return `${m[1].replace(/"/g, '')}: ${mapType(m[2])}`;
+		});
+		return `{ ${fields.filter(Boolean).join('; ')} }`;
 	}
-
-	// Map<K,V>
-	const mapMatch = t.match(/^map\(([^,]+),\s*(.+)\)$/i);
-	if (mapMatch) {
-		const [_, k, v] = mapMatch;
-		return `{ [key: ${prestoTypeToTsType(k)}]: ${prestoTypeToTsType(v)} }`;
-	}
-
-	// Row<T1 name1, T2 name2, ...>
-	const rowMatch = t.match(/^row\s*\((.+)\)$/i);
-	if (rowMatch) {
-		const fields = splitTopLevelArgs(rowMatch[1]);
-		return `{ ${fields
-			.map((f) => {
-				const parts = f.trim().split(/\s+/);
-				const fname = parts.pop();
-				const ftype = parts.join(' ');
-				return `${fname}: ${prestoTypeToTsType(ftype)}`;
-			})
-			.join('; ')} }`;
-	}
-
-	// Simple types
 	if (
-		t.startsWith('int') ||
-		t === 'double' ||
-		t === 'real' ||
-		t === 'decimal' ||
-		t === 'bigint' ||
-		t === 'smallint' ||
-		t === 'tinyint'
+		isBase(rawType, [
+			'tinyint',
+			'smallint',
+			'int',
+			'integer',
+			'bigint',
+			'double',
+			'real',
+			'decimal',
+		])
 	)
 		return 'number';
-	if (t === 'varchar' || t === 'char' || t === 'string') return 'string';
-	if (t === 'boolean') return 'boolean';
-	if (t === 'date' || t.startsWith('timestamp') || t === 'time')
+	if (isBase(rawType, ['varchar', 'char', 'string'])) return 'string';
+	if (isBase(rawType, ['boolean'])) return 'boolean';
+	if (
+		isBase(rawType, ['date', 'time', 'timestamp']) ||
+		baseType(rawType).startsWith('timestamp')
+	)
 		return 'string';
-
+	if (isBase(rawType, ['interval'])) return 'string';
+	if (isBase(rawType, ['varbinary'])) return 'Buffer';
+	if (isBase(rawType, ['ipaddress', 'uuid'])) return 'string';
 	return 'any';
 }
 
-function splitTopLevelArgs(str: string): string[] {
-	const args: string[] = [];
-	let depth = 0;
-	let current = '';
-	for (const char of str) {
-		if (char === '(') depth++;
-		if (char === ')') depth--;
-		if (char === ',' && depth === 0) {
-			args.push(current.trim());
-			current = '';
-		} else {
-			current += char;
-		}
-	}
-	if (current.trim()) args.push(current.trim());
-	return args;
-}
-
-interface Column {
-	name: string;
-	type: string;
-	comment?: string;
-}
-
-interface Table {
-	name: string;
-	columns: Column[];
+export function generate(sql: string, options: GenerateOptions = {}): string {
+	return renderTables(
+		parseTables(sql, { onWarning: options.onWarning }),
+		mapType,
+		options,
+		{
+			optionalFields: true,
+		},
+	);
 }

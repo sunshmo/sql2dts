@@ -1,9 +1,10 @@
 export function generateInterfaceName(str: string): string {
-	return str
+	const parts = str
 		.split('.')
-		.map((part) => {
-			const suffix = part.slice(1).replace(/_\w/g, (x) => x[1].toUpperCase());
-			return part.charAt(0).toUpperCase() + suffix;
-		})
-		.join('');
+		.flatMap((part) => part.split(/[^A-Za-z0-9]+/))
+		.filter(Boolean)
+		.map((token) => token.charAt(0).toUpperCase() + token.slice(1));
+	const name = parts.join('');
+	if (!name) return 'UnknownTable';
+	return /^[0-9]/.test(name) ? `_${name}` : name;
 }

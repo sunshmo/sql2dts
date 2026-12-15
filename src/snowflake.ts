@@ -1,96 +1,50 @@
-import { generateInterfaceName } from './util/generate-interface-name';
+import { parseTables } from './core/parse';
+import { baseType, isBase, renderTables } from './core/render';
+import type { GenerateOptions } from './core/types';
 
-export function generate(sql: string): string {
-	const tables = parseSQLForSnowflake(sql);
-	return tables.map(generateInterface).join('\n\n');
-}
-
-function parseSQLForSnowflake(sql: string): Table[] {
-	const tableDefs = [
-		...sql.matchAll(
-			/create\s+(or\s+replace\s+)?table\s+(`?[\w.]+`?)\s*\(([^;]+?)\)\s*(comment|cluster|with|as)?/gim,
-		),
-	];
-
-	return tableDefs.map((match) => {
-		const [, , fullTableName, body] = match;
-		const name = fullTableName.replace(/`/g, '');
-		const columns: Column[] = [];
-
-		const columnMatches = [
-			...body.matchAll(
-				/`?(\w+)`?\s+([^\s,]+(?:\([^)]*\))?)\s*(?:comment\s+'([^']*)')?,?/gim,
-			),
-		];
-		for (const [, colName, rawType, comment] of columnMatches) {
-			columns.push({
-				name: colName,
-				type: snowflakeTypeToTsType(rawType),
-				comment: comment?.trim(),
-			});
-		}
-
-		return {
-			name,
-			columns,
-		};
-	});
-}
-
-function generateInterface(table: Table): string {
-	const interfaceName = generateInterfaceName(table.name);
-	const lines: string[] = [];
-
-	lines.push(`export interface ${interfaceName} {`);
-	for (const col of table.columns) {
-		const comment = col.comment ? ` // ${col.comment}` : '';
-		lines.push(`  ${col.name}: ${col.type};${comment}`);
-	}
-	lines.push(`}`);
-
-	return lines.join('\n');
-}
-
-function snowflakeTypeToTsType(type: string): string {
-	let t = type.toLowerCase().trim();
-
+function mapType(rawType: string): string {
+	const b = baseType(rawType);
 	if (
-		t === 'string' ||
-		t.startsWith('varchar') ||
-		t.startsWith('char') ||
-		t === 'text'
+		isBase(rawType, ['string', 'varchar', 'char', 'text', 'nvarchar', 'nchar'])
 	)
 		return 'string';
 	if (
-		t.startsWith('number') ||
-		t.startsWith('decimal') ||
-		t.startsWith('numeric') ||
-		t.startsWith('int') ||
-		t.startsWith('double') ||
-		t.startsWith('float')
+		isBase(rawType, [
+			'number',
+			'decimal',
+			'numeric',
+			'int',
+			'integer',
+			'bigint',
+			'smallint',
+			'tinyint',
+			'double',
+			'float',
+			'float4',
+			'float8',
+			'real',
+		])
 	)
 		return 'number';
-	if (t === 'boolean') return 'boolean';
+	if (isBase(rawType, ['boolean'])) return 'boolean';
 	if (
-		t.startsWith('timestamp') ||
-		t === 'date' ||
-		t === 'datetime' ||
-		t === 'time'
+		b.startsWith('timestamp') ||
+		isBase(rawType, ['date', 'datetime', 'time'])
 	)
 		return 'string';
-	if (t === 'variant' || t === 'object') return 'Record<string, any>';
-	if (t === 'array') return 'any[]';
-
+	if (isBase(rawType, ['variant', 'object'])) return 'Record<string, any>';
+	if (isBase(rawType, ['binary', 'varbinary'])) return 'Buffer';
+	if (isBase(rawType, ['array'])) return 'any[]';
 	return 'any';
 }
 
-interface Column {
-	name: string;
-	type: string;
-	comment?: string;
-}
-
-interface Table {
-	name: string;
-	columns: Column[];
+export function generate(sql: string, options: GenerateOptions = {}): string {
+	return renderTables(
+		parseTables(sql, { onWarning: options.onWarning }),
+		mapType,
+		options,
+		{
+			optionalFields: true,
+		},
+	);
 }

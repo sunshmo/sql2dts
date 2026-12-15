@@ -1,54 +1,79 @@
 {
-  "name": "sql2dts",
-  "version": "0.0.10",
-  "description": "A command-line tool that converts SQL files into TypeScript type definition (.d.ts) files that support multiple database types. Can also be used in the browser.",
-  "main": "dist/index.js",
-  "module": "./dist/index.mjs",
-  "unpkg": "./dist/index.global.js",
-  "jsdelivr": "./dist/index.global.js",
-  "browser": "./dist/index.global.js",
-  "types": "./dist/index.d.ts",
-  "typings": "./dist/index.d.ts",
-  "bin": {
-    "sql2dts": "./dist-bin/index.js"
-  },
-  "scripts": {
-    "generate-export": "tsx generate-export.ts",
-    "tsup": "tsup",
-    "dev-ts": "tsx bin/index.ts test/mysql.sql -o test/mysql.d.ts -d mysql",
-    "dev-js": "node dist-bin/index.js test/mysql.sql -o test/mysql.d.ts -d mysql",
-    "build": "run-s format generate-export tsup",
-    "format-view": "biome check src",
-    "format": "biome format --write src",
-    "prepublishOnly": "npm run build",
-    "release-patch": "npm version patch && npm publish && git push --follow-tags",
-    "release-minor": "npm version minor && npm publish && git push --follow-tags",
-    "release-major": "npm version major && npm publish && git push --follow-tags"
-  },
-  "keywords": [
-    "sql2dts",
-    "sql",
-    "dts",
-    "generate",
-    ".d.ts",
-    "typescript"
-  ],
-  "author": "sunshmo",
-  "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/sunshmo/sql2dts.git"
-  },
-  "bugs": {
-    "url": "https://github.com/sunshmo/sql2dts/issues"
-  },
-  "homepage": "https://github.com/sunshmo/sql2dts#readme",
-  "packageManager": "pnpm@10.7.0",
-  "devDependencies": {
-    "@biomejs/biome": "^1.9.4",
-    "@types/node": "^22.14.1",
-    "npm-run-all": "^4.1.5",
-    "tsup": "^8.4.0",
-    "tsx": "^4.19.4"
-  }
+	"name": "sql2dts",
+	"version": "0.1.0",
+	"description": "A command-line tool that converts SQL files into TypeScript type definition (.d.ts) files that support multiple database types. Can also be used in the browser.",
+	"main": "dist/index.js",
+	"module": "./dist/index.mjs",
+	"unpkg": "./dist/index.global.js",
+	"jsdelivr": "./dist/index.global.js",
+	"browser": "./dist/index.global.js",
+	"types": "./dist/index.d.ts",
+	"typings": "./dist/index.d.ts",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"import": "./dist/index.mjs",
+			"require": "./dist/index.js",
+			"default": "./dist/index.mjs"
+		},
+		"./package.json": "./package.json"
+	},
+	"files": [
+		"dist",
+		"dist-bin"
+	],
+	"sideEffects": false,
+	"engines": {
+		"node": ">=20"
+	},
+	"bin": {
+		"sql2dts": "./dist-bin/index.js"
+	},
+	"scripts": {
+		"tsup": "tsup",
+		"dev-ts": "tsx bin/index.ts test/mysql.sql -o test/mysql.d.ts -d mysql",
+		"dev-js": "node dist-bin/index.js test/mysql.sql -o test/mysql.d.ts -d mysql",
+		"build": "biome format --write src bin test scripts && tsup",
+		"test": "node --import tsx --test test/*.test.ts",
+		"bench": "tsx scripts/bench.ts",
+		"typecheck": "tsc --noEmit",
+		"lint": "biome check src bin test scripts",
+		"format-view": "biome check src bin test scripts",
+		"format": "biome format --write src bin test scripts",
+		"prepublishOnly": "npm run build",
+		"release-patch": "npm version patch && npm publish && git push --follow-tags",
+		"release-minor": "npm version minor && npm publish && git push --follow-tags",
+		"release-major": "npm version major && npm publish && git push --follow-tags"
+	},
+	"keywords": [
+		"sql2dts",
+		"sql",
+		"dts",
+		"generate",
+		".d.ts",
+		"typescript"
+	],
+	"author": "sunshmo",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/sunshmo/sql2dts.git"
+	},
+	"bugs": {
+		"url": "https://github.com/sunshmo/sql2dts/issues"
+	},
+	"homepage": "https://github.com/sunshmo/sql2dts#readme",
+	"packageManager": "pnpm@10.7.0",
+	"pnpm": {
+		"overrides": {
+			"esbuild": "^0.28.1"
+		}
+	},
+	"devDependencies": {
+		"@biomejs/biome": "^2.6.11",
+		"@types/node": "^22.20.8",
+		"tsup": "^8.5.1",
+		"tsx": "^4.23.16",
+		"typescript": "^5.8.3"
+	}
 }

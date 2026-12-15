@@ -1,0 +1,10 @@
+#!/bin/sh
+# sql2dts pre-commit hook: keep commits buildable.
+# Enable with: git config core.hooksPath .githooks
+set -e
+if [ ! -d node_modules ]; then
+  echo "⚠️  node_modules missing; run 'pnpm install' first. Skipping checks."
+  exit 0
+fi
+npm run lint
+npm run typecheck

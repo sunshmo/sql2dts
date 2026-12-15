@@ -1,133 +1,74 @@
-import { generateInterfaceName } from './util/generate-interface-name';
+import { parseIndexes, parseTables } from './core/parse';
+import { baseType, isBase, renderTables } from './core/render';
+import type { GenerateOptions, ParsedTable } from './core/types';
 
-export function generate(sql: string): string {
-	const tables = parseSQLForCockroachDB(sql);
-	return tables.map(generateInterface).join('\n\n');
-}
-
-function parseSQLForCockroachDB(sql: string): Table[] {
-	const tableDefs = [
-		...sql.matchAll(
-			/create\s+table\s+(`?[\w.]+`?)\s*\(([\s\S]+?)\)\s*(index\s+.*|primary\s+key\s+.*)?/gim,
-		),
-	];
-
-	return tableDefs.map((match) => {
-		const [, fullTableName, body, indexDef] = match;
-		const name = fullTableName.replace(/`/g, '');
-		const columns: Column[] = [];
-
-		const columnMatches = [
-			...body.matchAll(
-				/`?(\w+)`?\s+([^\s,]+(?:\([^)]+\))?)(?:\s+(?:not\s+null|null))?(?:\s+default\s+[^,]+)?(?:\s+collate\s+\w+)?(?:\s+comment\s+'([^']*)')?,?/gim,
-			),
-		];
-
-		for (const [, colName, rawType, comment] of columnMatches) {
-			columns.push({
-				name: colName,
-				type: cockroachTypeToTsType(rawType),
-				comment: comment?.trim(),
-			});
-		}
-
-		const indexes = parseIndexes(indexDef);
-
-		return {
-			name,
-			columns,
-			indexes,
-		};
-	});
-}
-
-function parseIndexes(indexDef: string | undefined): Index[] {
-	if (!indexDef) return [];
-
-	const indexMatches = [
-		...indexDef.matchAll(
-			/create\s+index\s+(\w+)\s+on\s+`?[\w.]+`?\s*\(([^)]+)\)/gim,
-		),
-	];
-
-	return indexMatches.map((match) => {
-		const [, indexName, columns] = match;
-		return {
-			name: indexName,
-			columns: columns.split(',').map((col) => col.trim()),
-		};
-	});
-}
-
-function generateInterface(table: Table): string {
-	const interfaceName = generateInterfaceName(table.name);
-	const lines: string[] = [];
-
-	if (table.indexes.length > 0) {
-		lines.push(`/**`);
-		table.indexes.forEach((index) => {
-			lines.push(` * Index: ${index.name} (${index.columns.join(', ')})`);
-		});
-		lines.push(` */`);
-	}
-
-	lines.push(`export interface ${interfaceName} {`);
-	for (const col of table.columns) {
-		const comment = col.comment ? ` // ${col.comment}` : '';
-		lines.push(`  ${col.name}: ${col.type};${comment}`);
-	}
-	lines.push(`}`);
-
-	return lines.join('\n');
-}
-
-function cockroachTypeToTsType(type: string): string {
-	let t = type.toLowerCase().trim();
-
+function mapType(rawType: string): string {
+	const b = baseType(rawType);
 	if (
-		t.startsWith('int') ||
-		t.startsWith('decimal') ||
-		t.startsWith('float') ||
-		t === 'serial'
+		isBase(rawType, [
+			'int',
+			'int2',
+			'int4',
+			'int8',
+			'integer',
+			'smallint',
+			'bigint',
+			'decimal',
+			'numeric',
+			'float4',
+			'float8',
+			'float',
+			'double',
+			'real',
+			'serial',
+			'serial4',
+			'serial8',
+		])
 	)
 		return 'number';
-	if (t.startsWith('bool')) return 'boolean';
-	if (
-		t.startsWith('varchar') ||
-		t.startsWith('char') ||
-		t.startsWith('text') ||
-		t.startsWith('string')
-	)
+	if (isBase(rawType, ['bool', 'boolean'])) return 'boolean';
+	if (isBase(rawType, ['varchar', 'char', 'text', 'string', 'name']))
 		return 'string';
 	if (
-		t.startsWith('timestamp') ||
-		t.startsWith('date') ||
-		t.startsWith('time') ||
-		t === 'interval'
+		b.startsWith('timestamp') ||
+		b.startsWith('date') ||
+		b.startsWith('time') ||
+		isBase(rawType, ['interval'])
 	)
 		return 'string';
-	if (t === 'uuid') return 'string';
-	if (t === 'json' || t === 'jsonb') return 'any';
-	if (t === 'inet') return 'string';
-	if (t === 'bytes') return 'Uint8Array';
-	if (t === 'bit') return 'number';
-
+	if (isBase(rawType, ['uuid', 'inet', 'cidr'])) return 'string';
+	if (isBase(rawType, ['json', 'jsonb'])) return 'any';
+	if (isBase(rawType, ['bytes', 'bytea'])) return 'Uint8Array';
+	if (isBase(rawType, ['bit'])) return 'number';
+	if (isBase(rawType, ['oid'])) return 'number';
 	return 'any';
 }
 
-interface Column {
-	name: string;
-	type: string;
-	comment?: string;
+function withIndexes(sql: string, tables: ParsedTable[]): ParsedTable[] {
+	const byTable = parseIndexes(sql);
+	return tables.map((table) => {
+		const short = table.name.toLowerCase().split('.').pop() ?? '';
+		const idxs =
+			byTable.get(table.name.toLowerCase()) ?? byTable.get(short) ?? [];
+		return idxs.length
+			? {
+					...table,
+					meta: [
+						...(table.meta ?? []),
+						...idxs.map((i) => `Index: ${i.name} (${i.columns.join(', ')})`),
+					],
+				}
+			: table;
+	});
 }
 
-interface Table {
-	name: string;
-	columns: Column[];
-	indexes: Index[];
-}
-
-interface Index {
-	name: string;
-	columns: string[];
+export function generate(sql: string, options: GenerateOptions = {}): string {
+	return renderTables(
+		withIndexes(sql, parseTables(sql, { onWarning: options.onWarning })),
+		mapType,
+		options,
+		{
+			optionalFields: true,
+		},
+	);
 }

@@ -1,158 +1,61 @@
-import { generateInterfaceName } from './util/generate-interface-name';
+import { parseTables, splitTopLevelArgs } from './core/parse';
+import { innerOf, isBase, renderTables } from './core/render';
+import type { GenerateOptions } from './core/types';
 
-export function generate(sql: string): string {
-	const tableBlocks = parseSQL(sql, {
-		statementPrefix: /(CREATE\s+(?:EXTERNAL\s+)?TABLE)\s+([\w.]+)/gi,
-		statementType: 'hive',
-	});
-
-	const outputLines = tableBlocks.map((block) => {
-		const tableName = generateInterfaceName(block.name);
-
-		const fields = block.columns.map((col) => {
-			const tsType = convertToTypeScript(col.type, 'hive');
-			const comment = col.comment ? `/** ${col.comment} */` : '';
-			return `  ${comment}\n  ${col.name}${col.nullable ? '?: ' : ': '}${tsType};`;
+function mapType(rawType: string): string {
+	const nullable = innerOf(rawType, 'nullable', '<', '>');
+	if (nullable !== undefined) return `${mapType(nullable)} | null`;
+	const mapInner = innerOf(rawType, 'map', '<', '>');
+	if (mapInner) {
+		const parts = splitTopLevelArgs(mapInner);
+		if (parts.length >= 2)
+			return `Record<${mapType(parts[0])}, ${mapType(parts.slice(1).join(', '))}>`;
+	}
+	const structInner = innerOf(rawType, 'struct', '<', '>');
+	if (structInner !== undefined) {
+		const fields = splitTopLevelArgs(structInner).map((f) => {
+			const idx = f.indexOf(':');
+			if (idx === -1) return undefined;
+			return `${f.slice(0, idx).trim()}: ${mapType(f.slice(idx + 1))}`;
 		});
-
-		return `declare interface ${tableName} {\n${fields.join('\n')}\n}`;
-	});
-
-	return outputLines.join('\n\n');
-}
-
-function convertToTypeScript(type: string, dialect: string): string {
-	const baseType = type.toLowerCase().trim();
-
-	// Nullable support (nullable types)
-	if (baseType.startsWith('nullable<')) {
-		const innerType = baseType.match(/^nullable<(.*)>$/)?.[1]?.trim() || 'any';
-		return `${convertToTypeScript(innerType, dialect)} | null`;
+		return `{ ${fields.filter(Boolean).join('; ')} }`;
 	}
-
-	// Array type
-	if (baseType.startsWith('array<')) {
-		const inner = baseType.match(/^array<(.*)>$/)?.[1]?.trim() || 'any';
-		return `${convertToTypeScript(inner, dialect)}[]`;
-	}
-
-	// Map type
-	if (baseType.startsWith('map<')) {
-		const match = baseType.match(/^map<([^,]+),\s*(.+)>$/);
-		if (match) {
-			const keyType = convertToTypeScript(match[1], dialect);
-			const valueType = convertToTypeScript(match[2], dialect);
-			return `Record<${keyType}, ${valueType}>`;
-		}
-		return 'Record<string, any>';
-	}
-
-	// Struct type
-	if (baseType.startsWith('struct<')) {
-		const structBody = baseType.slice(7, -1); // remove 'struct<' and trailing '>'
-		const fields = structBody.split(',').map((field) => {
-			const [name, typ] = field.trim().split(':');
-			return `${name}: ${convertToTypeScript(typ, dialect)}`;
+	const unionInner =
+		innerOf(rawType, 'uniontype', '<', '>') ??
+		innerOf(rawType, 'union', '<', '>');
+	if (unionInner !== undefined) {
+		const types = splitTopLevelArgs(unionInner).map((f) => {
+			const idx = f.indexOf(':');
+			return mapType(idx === -1 ? f : f.slice(idx + 1));
 		});
-		return `{ ${fields.join('; ')} }`;
+		return [...new Set(types)].join(' | ') || 'any';
 	}
-
-	// Basic types
-	switch (baseType.split('(')[0]) {
-		case 'tinyint':
-		case 'smallint':
-		case 'int':
-		case 'bigint':
-		case 'float':
-		case 'double':
-		case 'decimal':
-			return 'number';
-		case 'boolean':
-			return 'boolean';
-		case 'char':
-		case 'varchar':
-		case 'string':
-			return 'string';
-		case 'timestamp':
-		case 'date':
-			return 'string'; // or 'Date' if you want to post-process
-		case 'binary':
-			return 'Uint8Array'; // or 'Buffer'
-		default:
-			return 'any';
-	}
+	if (
+		isBase(rawType, [
+			'tinyint',
+			'smallint',
+			'int',
+			'bigint',
+			'float',
+			'double',
+			'decimal',
+		])
+	)
+		return 'number';
+	if (isBase(rawType, ['boolean'])) return 'boolean';
+	if (isBase(rawType, ['char', 'varchar', 'string'])) return 'string';
+	if (isBase(rawType, ['timestamp', 'date'])) return 'string';
+	if (isBase(rawType, ['binary'])) return 'Uint8Array';
+	return 'any';
 }
 
-interface ColumnDef {
-	name: string;
-	type: string;
-	comment?: string;
-	nullable?: boolean;
-}
-
-interface TableBlock {
-	name: string;
-	columns: ColumnDef[];
-}
-
-interface ParseOptions {
-	statementPrefix: RegExp;
-	statementType: 'hive' | string;
-}
-
-function parseSQL(sql: string, options: ParseOptions): TableBlock[] {
-	const blocks: TableBlock[] = [];
-	const { statementPrefix } = options;
-
-	let match: RegExpExecArray | null;
-	while ((match = statementPrefix.exec(sql)) !== null) {
-		const fullMatch = match[0];
-		const tableName = match[2];
-		const startIndex = match.index + fullMatch.length;
-
-		// 只截取 create table 到闭合的括号部分
-		const subSql = sql.slice(startIndex);
-		const openIndex = subSql.indexOf('(');
-		if (openIndex === -1) continue;
-
-		let depth = 0;
-		let endIndex = -1;
-		for (let i = openIndex; i < subSql.length; i++) {
-			if (subSql[i] === '(') depth++;
-			else if (subSql[i] === ')') depth--;
-			if (depth === 0) {
-				endIndex = i;
-				break;
-			}
-		}
-
-		if (endIndex === -1) continue;
-
-		const columnBlock = subSql.slice(openIndex + 1, endIndex);
-		const columnLines = columnBlock
-			.split(/,(?![^\<]*\>)/) // 拆分字段，忽略 struct/map/array 中的逗号
-			.map((line) => line.trim())
-			.filter((line) => /^[\w"`]+/.test(line));
-
-		const columns: ColumnDef[] = columnLines.map((line) => {
-			const nameMatch = line.match(/^["`]?([\w]+)["`]?/);
-			const typeMatch = line.match(/^[\w"`]+\s+([^\s]+(?:<.*?>)?)/);
-			const commentMatch = line.match(/comment\s+'([^']+)'/i);
-			const nullableMatch = line.match(/\s+(nullable)/i);
-
-			return {
-				name: nameMatch?.[1] || '',
-				type: typeMatch?.[1] || 'any',
-				comment: commentMatch?.[1],
-				nullable: nullableMatch !== null,
-			};
-		});
-
-		blocks.push({
-			name: tableName,
-			columns,
-		});
-	}
-
-	return blocks;
+export function generate(sql: string, options: GenerateOptions = {}): string {
+	return renderTables(
+		parseTables(sql, { onWarning: options.onWarning }),
+		mapType,
+		options,
+		{
+			optionalFields: true,
+		},
+	);
 }

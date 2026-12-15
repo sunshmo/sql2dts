@@ -1,178 +1,81 @@
-import { generateInterfaceName } from './util/generate-interface-name';
+import { parseTables, splitTopLevelArgs } from './core/parse';
+import { baseType, innerOf, isBase, renderTables } from './core/render';
+import type { GenerateOptions, ParsedTable } from './core/types';
 
-export function generate(sql: string): string {
-	const tables = parseSQLForClickHouse(sql);
-	return tables.map(generateInterface).join('\n\n');
-}
-
-function parseSQLForClickHouse(sql: string): Table[] {
-	const tableDefs = [
-		...sql.matchAll(
-			/create\s+table\s+(`?[\w.]+`?)\s*\(([\s\S]+?)\)\s*((?:engine|comment|settings)[\s\S]*?)(?:;|$)/gim,
-		),
-	];
-
-	return tableDefs.map((match) => {
-		const [, fullTableName, body, suffix] = match;
-		const name = fullTableName.replace(/`/g, '').split('.').pop()!;
-		const columns: Column[] = [];
-
-		const columnMatches = [
-			...body.matchAll(
-				/`?(\w+)`?\s+([^\s,]+(?:\([^)]*\))?(?:\s*\([^)]+\))?)\s*(?:default\s+([^,\s]+))?(?:\s+not\s+null)?\s*(?:comment\s+'([^']*)')?,?/gim,
-			),
-		];
-
-		for (const [, colName, rawType, defaultVal, comment] of columnMatches) {
-			columns.push({
-				name: colName,
-				type: clickhouseTypeToTsType(rawType),
-				comment: comment?.trim(),
-				default: defaultVal?.trim(),
-			});
-		}
-
-		const engine = suffix?.match(/engine\s*=\s*([^\s\(\n]+)/i)?.[1];
-		const orderBy = suffix?.match(/order\s+by\s*\(([^)]+)\)/i)?.[1];
-		const primaryKey = suffix?.match(/primary\s+key\s*\(([^)]+)\)/i)?.[1];
-		const settings = suffix?.match(/settings\s+([^\n;]+)/i)?.[1];
-		const tableComment = suffix?.match(/comment\s+'([^']+)'/i)?.[1];
-
-		return {
-			name,
-			columns,
-			engine,
-			orderBy,
-			primaryKey,
-			settings,
-			comment: tableComment?.trim(),
-		};
-	});
-}
-
-function generateInterface(table: Table): string {
-	const interfaceName = generateInterfaceName(table.name);
-	const lines: string[] = [];
-
+function mapType(rawType: string): string {
+	const t = rawType.trim();
+	const nullable = innerOf(t, 'nullable', '(', ')');
+	if (nullable !== undefined) return `${mapType(nullable)} | null`;
+	const lowCard = innerOf(t, 'lowcardinality', '(', ')');
+	if (lowCard !== undefined) return mapType(lowCard);
+	const mapInner = innerOf(t, 'map', '(', ')');
+	if (mapInner) {
+		const parts = splitTopLevelArgs(mapInner);
+		if (parts.length >= 2)
+			return `{ [key: ${mapType(parts[0])}]: ${mapType(parts.slice(1).join(', '))} }`;
+	}
+	const tuple = innerOf(t, 'tuple', '(', ')');
+	if (tuple !== undefined)
+		return `[${splitTopLevelArgs(tuple).map(mapType).join(', ')}]`;
+	const b = baseType(t);
+	if (b.startsWith('enum')) return 'string';
 	if (
-		table.comment ||
-		table.engine ||
-		table.orderBy ||
-		table.primaryKey ||
-		table.settings
-	) {
-		lines.push(`/**`);
-		if (table.comment) lines.push(` * ${table.comment}`);
-		if (table.engine) lines.push(` * ENGINE = ${table.engine}`);
-		if (table.orderBy) lines.push(` * ORDER BY (${table.orderBy})`);
-		if (table.primaryKey) lines.push(` * PRIMARY KEY (${table.primaryKey})`);
-		if (table.settings) lines.push(` * SETTINGS ${table.settings}`);
-		lines.push(` */`);
-	}
-
-	lines.push(`export interface ${interfaceName} {`);
-	for (const col of table.columns) {
-		const commentParts = [];
-		if (col.comment) commentParts.push(col.comment);
-		if (col.default) commentParts.push(`default: ${col.default}`);
-		const comment = commentParts.length ? ` // ${commentParts.join(', ')}` : '';
-		lines.push(`  ${col.name}: ${col.type};${comment}`);
-	}
-	lines.push(`}`);
-
-	return lines.join('\n');
-}
-
-function clickhouseTypeToTsType(type: string): string {
-	let t = type.toLowerCase().trim();
-
-	// Nullable(T)
-	if (t.startsWith('nullable(')) {
-		return `${clickhouseTypeToTsType(t.slice(9, -1))} | null`;
-	}
-
-	// Array(T)
-	if (t.startsWith('array(')) {
-		return `${clickhouseTypeToTsType(t.slice(6, -1))}[]`;
-	}
-
-	// Map(K, V)
-	const mapMatch = t.match(/^map\(([^,]+),\s*(.+)\)$/i);
-	if (mapMatch) {
-		const [, k, v] = mapMatch;
-		return `{ [key: ${clickhouseTypeToTsType(k)}]: ${clickhouseTypeToTsType(v)} }`;
-	}
-
-	// Tuple(T1, T2, ...)
-	if (t.startsWith('tuple(')) {
-		const fields = splitTopLevelArgs(t.slice(6, -1));
-		return `[${fields.map((f) => clickhouseTypeToTsType(f)).join(', ')}]`;
-	}
-
-	// LowCardinality(T)
-	if (t.startsWith('lowcardinality(')) {
-		return clickhouseTypeToTsType(t.slice(15, -1));
-	}
-
-	// Enum
-	if (t.startsWith('enum')) return 'string';
-
-	// Number types
-	if (
-		t.startsWith('int') ||
-		t.startsWith('uint') ||
-		t.startsWith('float') ||
-		t.startsWith('decimal')
+		isBase(t, [
+			'int8',
+			'int16',
+			'int32',
+			'int64',
+			'int128',
+			'int256',
+			'uint8',
+			'uint16',
+			'uint32',
+			'uint64',
+			'uint128',
+			'uint256',
+			'float32',
+			'float64',
+			'decimal32',
+			'decimal64',
+			'decimal128',
+			'decimal256',
+			'decimal',
+			'int',
+			'float',
+		])
 	)
 		return 'number';
-
-	// String types
-	if (
-		t === 'string' ||
-		t.startsWith('fixedstring') ||
-		t === 'uuid' ||
-		t.startsWith('datetime') ||
-		t === 'date'
-	)
+	if (isBase(t, ['string', 'fixedstring', 'uuid', 'ipv4', 'ipv6']))
 		return 'string';
-
-	// Boolean
-	if (t === 'boolean') return 'boolean';
-
+	if (b.startsWith('datetime') || isBase(t, ['date', 'date32']))
+		return 'string';
+	if (isBase(t, ['bool', 'boolean'])) return 'boolean';
 	return 'any';
 }
 
-function splitTopLevelArgs(str: string): string[] {
-	const args: string[] = [];
-	let depth = 0;
-	let current = '';
-	for (const char of str) {
-		if (char === '(') depth++;
-		if (char === ')') depth--;
-		if (char === ',' && depth === 0) {
-			args.push(current.trim());
-			current = '';
-		} else {
-			current += char;
-		}
-	}
-	if (current.trim()) args.push(current.trim());
-	return args;
+function withMeta(tables: ParsedTable[]): ParsedTable[] {
+	return tables.map((table) => {
+		const s = table.suffix ?? '';
+		const meta: string[] = [];
+		const comment = s.match(/\bcomment\s+'([^']+)'/i)?.[1];
+		const engine = s.match(/\bengine\s*=\s*([^\s(\n]+)/i)?.[1];
+		const orderBy = s.match(/\border\s+by\s*\(([^)]+)\)/i)?.[1];
+		const pk =
+			s.match(/\bprimary\s+key\s+([^\s(\n;]+)/i)?.[1] ??
+			s.match(/\bprimary\s+key\s*\(([^)]+)\)/i)?.[1];
+		const settings = s.match(/\bsettings\s+([^\n;]+)/i)?.[1];
+		if (comment) meta.push(comment);
+		if (engine) meta.push(`ENGINE = ${engine}`);
+		if (orderBy) meta.push(`ORDER BY (${orderBy})`);
+		if (pk) meta.push(`PRIMARY KEY (${pk})`);
+		if (settings) meta.push(`SETTINGS ${settings.trim()}`);
+		return meta.length ? { ...table, meta } : table;
+	});
 }
 
-interface Column {
-	name: string;
-	type: string;
-	comment?: string;
-	default?: string;
-}
-
-interface Table {
-	name: string;
-	columns: Column[];
-	comment?: string;
-	engine?: string;
-	orderBy?: string;
-	primaryKey?: string;
-	settings?: string;
+export function generate(sql: string, options: GenerateOptions = {}): string {
+	const tables = withMeta(
+		parseTables(sql, { tableNameMode: 'last', onWarning: options.onWarning }),
+	);
+	return renderTables(tables, mapType, options, { optionalFields: false });
 }

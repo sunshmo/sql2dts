@@ -1,84 +1,56 @@
-import { generateInterfaceName } from './util/generate-interface-name';
+import { parseTables, splitTopLevelArgs } from './core/parse';
+import { baseType, innerOf, isBase, renderTables } from './core/render';
+import type { GenerateOptions } from './core/types';
 
-export function generate(sql: string): string {
-	const tables = parseSQLForSpanner(sql);
-	return tables.map(generateInterface).join('\n\n');
-}
+const STRUCT_BASES = new Set([
+	'int64',
+	'float64',
+	'numeric',
+	'number',
+	'bool',
+	'string',
+	'json',
+	'date',
+	'timestamp',
+	'bytes',
+	'struct',
+	'array',
+]);
 
-function parseSQLForSpanner(sql: string): Table[] {
-	const tableDefs = [
-		...sql.matchAll(
-			/create\s+table\s+([\w.]+)\s*\(([\s\S]+?)\)\s*(primary\s+key|\))/gim,
-		),
-	];
-
-	return tableDefs.map((match) => {
-		const [, fullTableName, body] = match;
-		const name = fullTableName.replace(/["]/g, '');
-		const columns: Column[] = [];
-
-		const columnMatches = [
-			...body.matchAll(
-				/(\w+)\s+([^\s,]+)(?:\s+not\s+null)?(?:\s+options\s*\(\s*comment\s*=\s*'([^']*)'\s*\))?,?/gim,
-			),
-		];
-
-		for (const [, colName, rawType, comment] of columnMatches) {
-			columns.push({
-				name: colName,
-				type: spannerTypeToTsType(rawType),
-				comment: comment?.trim(),
-			});
+function mapType(rawType: string): string {
+	const arrayInner = innerOf(rawType, 'array', '<', '>');
+	if (arrayInner !== undefined) return `${mapType(arrayInner)}[]`;
+	const structInner = innerOf(rawType, 'struct', '<', '>');
+	if (structInner !== undefined) {
+		const fields = splitTopLevelArgs(structInner);
+		const named = fields.map((f) => {
+			const m = f.trim().match(/^([\w"]+)\s+(.+)$/);
+			if (!m || STRUCT_BASES.has(m[1].toLowerCase().replace(/"/g, '')))
+				return undefined;
+			return `${m[1].replace(/"/g, '')}: ${mapType(m[2])}`;
+		});
+		if (named.every(Boolean) && named.length > 0) {
+			return `{ ${named.join('; ')} }`;
 		}
-
-		return {
-			name,
-			columns,
-		};
-	});
-}
-
-function generateInterface(table: Table): string {
-	const interfaceName = generateInterfaceName(table.name);
-	const lines: string[] = [];
-
-	lines.push(`export interface ${interfaceName} {`);
-	for (const col of table.columns) {
-		const comment = col.comment ? ` // ${col.comment}` : '';
-		lines.push(`  ${col.name}: ${col.type};${comment}`);
+		return `[${fields.map((f) => mapType(f.trim())).join(', ')}]`;
 	}
-	lines.push(`}`);
-
-	return lines.join('\n');
-}
-
-function spannerTypeToTsType(type: string): string {
-	let t = type.toLowerCase().trim();
-
-	// 处理数组类型：ARRAY<T>
-	const arrayMatch = t.match(/^array<(.+)>$/i);
-	if (arrayMatch) {
-		return `${spannerTypeToTsType(arrayMatch[1])}[]`;
-	}
-
-	// 处理不同的Spanner类型映射
-	if (t === 'int64' || t === 'float64' || t === 'numeric') return 'number';
-	if (t === 'bool') return 'boolean';
-	if (t === 'string' || t === 'json') return 'string';
-	if (t === 'date' || t.startsWith('timestamp')) return 'string';
-	if (t === 'bytes') return 'Buffer';
-
-	// 默认返回 any
+	if (isBase(rawType, ['int64', 'float64', 'numeric', 'number']))
+		return 'number';
+	if (isBase(rawType, ['bool'])) return 'boolean';
+	if (isBase(rawType, ['string', 'json'])) return 'string';
+	if (isBase(rawType, ['date']) || baseType(rawType).startsWith('timestamp'))
+		return 'string';
+	if (isBase(rawType, ['bytes'])) return 'Buffer';
 	return 'any';
 }
 
-interface Column {
-	name: string;
-	type: string;
-	comment?: string;
-}
-
-interface Table {
-	name: string;
-	columns: Column[];
+export function generate(sql: string, options: GenerateOptions = {}): string {
+	return renderTables(
+		parseTables(sql, { onWarning: options.onWarning }),
+		mapType,
+		options,
+		{
+			optionalFields: true,
+		},
+	);
 }

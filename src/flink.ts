@@ -1,128 +1,66 @@
-import { generateInterfaceName } from './util/generate-interface-name';
+import { parseTables, splitTopLevelArgs } from './core/parse';
+import { innerOf, isBase, renderTables } from './core/render';
+import type { GenerateOptions } from './core/types';
 
-export function generate(sql: string): string {
-	const tables = parseSQLForFlink(sql);
-	return tables.map((table) => generateInterface(table)).join('\n\n');
-}
-
-function parseSQLForFlink(sql: string) {
-	const tableBlocks = [
-		...sql.matchAll(
-			/create\s+(temporary\s+)?(table|view)\s+`?(\w+(?:\.\w+)?)`?\s*\(([\s\S]+?)\)\s*(with|partitioned|comment|primary|foreign|not\s+null|unique|watermark|as|stored|tblproperties)?/gim,
-		),
-	];
-
-	return tableBlocks.map((match) => {
-		const [, , type, name, body] = match;
-		const columns: Column[] = [];
-
-		const columnMatches = [
-			...body.matchAll(
-				/`?(\w+)`?\s+([^\s,]+(?:<[^>]+>)?)\s*(?:as\s+[^,]+)?(?:\s+comment\s+'([^']*)')?/gim,
-			),
-		];
-		for (const [, columnName, rawType, comment] of columnMatches) {
-			columns.push({
-				name: columnName,
-				type: flinkTypeToTsType(rawType),
-				comment: comment?.trim(),
-			});
-		}
-
-		return {
-			name,
-			type,
-			columns,
-		};
-	});
-}
-
-function generateInterface(table: Table): string {
-	const interfaceName = generateInterfaceName(table.name);
-	const lines: string[] = [];
-
-	lines.push(`export interface ${interfaceName} {`);
-	for (const col of table.columns) {
-		const comment = col.comment ? ` // ${col.comment}` : '';
-		lines.push(`  ${col.name}: ${col.type};${comment}`);
+function mapType(rawType: string): string {
+	const mapInner =
+		innerOf(rawType, 'map', '<', '>') ?? innerOf(rawType, 'map', '(', ')');
+	if (mapInner) {
+		const parts = splitTopLevelArgs(mapInner);
+		if (parts.length >= 2)
+			return `{ [key: ${mapType(parts[0])}]: ${mapType(parts.slice(1).join(', '))} }`;
 	}
-	lines.push(`}`);
-
-	return lines.join('\n');
-}
-
-function flinkTypeToTsType(flinkType: string): string {
-	const type = flinkType.toLowerCase();
+	const multi = innerOf(rawType, 'multiset', '<', '>');
+	if (multi !== undefined) return `${mapType(multi)}[]`;
+	const row =
+		innerOf(rawType, 'row', '<', '>') ?? innerOf(rawType, 'row', '(', ')');
+	if (row !== undefined) {
+		const fields = splitTopLevelArgs(row).map((f) => {
+			const m = f.trim().match(/^([\w"]+)\s+(.+)$/);
+			if (!m) return undefined;
+			return `${m[1].replace(/"/g, '')}: ${mapType(m[2])}`;
+		});
+		return `{ ${fields.filter(Boolean).join('; ')} }`;
+	}
+	if (isBase(rawType, ['varchar', 'char', 'string'])) return 'string';
+	if (isBase(rawType, ['boolean', 'bool'])) return 'boolean';
 	if (
-		type.startsWith('varchar') ||
-		type.startsWith('char') ||
-		type.startsWith('string')
-	)
-		return 'string';
-	if (type.startsWith('boolean')) return 'boolean';
-	if (
-		type.startsWith('tinyint') ||
-		type.startsWith('smallint') ||
-		type.startsWith('int') ||
-		type.startsWith('bigint') ||
-		type.startsWith('float') ||
-		type.startsWith('double') ||
-		type.startsWith('decimal') ||
-		type.startsWith('numeric')
+		isBase(rawType, [
+			'tinyint',
+			'smallint',
+			'int',
+			'integer',
+			'bigint',
+			'float',
+			'double',
+			'decimal',
+			'numeric',
+			'real',
+		])
 	)
 		return 'number';
 	if (
-		type.startsWith('date') ||
-		type.startsWith('time') ||
-		type.startsWith('timestamp')
+		isBase(rawType, [
+			'date',
+			'time',
+			'timestamp',
+			'timestamp_ltz',
+			'timestamp_tz',
+		])
 	)
 		return 'string';
-	if (type.startsWith('binary') || type.startsWith('bytes')) return 'Buffer';
-	if (type.startsWith('array<'))
-		return `${flinkTypeToTsType(type.slice(6, -1))}[]`;
-	if (type.startsWith('map<')) {
-		const [k, v] = splitMapKeyValue(type.slice(4, -1));
-		return `{ [key: ${flinkTypeToTsType(k)}]: ${flinkTypeToTsType(v)} }`;
-	}
-	if (type.startsWith('multiset<'))
-		return `${flinkTypeToTsType(type.slice(9, -1))}[]`;
-	if (type.startsWith('row<')) {
-		const inner = type.slice(4, -1);
-		const fields = inner.split(/\s*,\s*(?![^<]*>)/).map((f) => {
-			const [key, ...rest] = f.trim().split(/\s+/);
-			return `${key}: ${flinkTypeToTsType(rest.join(' '))}`;
-		});
-		return `{ ${fields.join('; ')} }`;
-	}
+	if (isBase(rawType, ['binary', 'varbinary', 'bytes', 'blob']))
+		return 'Buffer';
 	return 'any';
 }
 
-function splitMapKeyValue(str: string): [string, string] {
-	const parts = [];
-	let depth = 0;
-	let current = '';
-	for (const char of str) {
-		if (char === '<') depth++;
-		if (char === '>') depth--;
-		if (char === ',' && depth === 0) {
-			parts.push(current.trim());
-			current = '';
-		} else {
-			current += char;
-		}
-	}
-	parts.push(current.trim());
-	return [parts[0], parts[1]];
-}
-
-interface Column {
-	name: string;
-	type: string;
-	comment?: string;
-}
-
-interface Table {
-	name: string;
-	type: string;
-	columns: Column[];
+export function generate(sql: string, options: GenerateOptions = {}): string {
+	return renderTables(
+		parseTables(sql, { allowView: true, onWarning: options.onWarning }),
+		mapType,
+		options,
+		{
+			optionalFields: true,
+		},
+	);
 }

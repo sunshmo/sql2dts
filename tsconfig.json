@@ -1,7 +1,14 @@
 {
-  "compilerOptions": {
-    "target": "ESNext",
-    "moduleResolution": "bundler" // or "node" if needed
-  },
-  "include": ["src", "bin"]
+	"compilerOptions": {
+		"target": "ES2022",
+		"module": "ESNext",
+		"moduleResolution": "bundler",
+		"resolveJsonModule": true,
+		"strict": true,
+		"noUnusedLocals": true,
+		"noUnusedParameters": true,
+		"skipLibCheck": true,
+		"forceConsistentCasingInFileNames": true
+	},
+	"include": ["src", "bin"]
 }
